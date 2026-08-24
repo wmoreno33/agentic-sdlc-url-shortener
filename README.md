@@ -6,6 +6,8 @@ The system accepts an engineering requirement, analyzes an existing repository, 
 
 The project intentionally combines LLM-driven reasoning with deterministic execution controls.
 
+---
+
 ## Overview
 
 The goal of this project is to demonstrate how an agentic system can participate in a realistic software development lifecycle without granting unrestricted autonomy to the LLM.
@@ -13,37 +15,59 @@ The goal of this project is to demonstrate how an agentic system can participate
 The workflow supports:
 
 - Greenfield and brownfield engineering requirements
-- Ambiguous requirements and human clarification
-- Repository analysis and architecture design
-- Dependency-aware task planning
+- Ambiguous requirements
+- Repository analysis
+- Architecture design
+- Task planning
+- Human-in-the-loop clarification
 - Human approval for governed changes
 - Controlled file modifications
-- Automated regression and requirement-specific testing
-- Failure analysis and bounded self-repair
+- Automated testing
+- Failure analysis
+- Bounded repair attempts
 - Transactional rollback
-- Validation, audit trails, metrics, and engineering summaries
+- Validation
+- Audit trails
+- Workflow metrics
+- Engineering summaries
 
 The sample application is a FastAPI URL shortener, but the SDLC orchestration layer is designed to remain independent from URL-shortener-specific implementation details.
 
-## Repository Architecture
+---
+
+## Architecture
+
+The repository contains two main concerns:
 
 ```text
 agentic-sdlc-url-shortener/
 |
-|-- app/                  # Brownfield application operated on by the workflow
-|-- sdlc/                 # Reusable LangGraph-based SDLC orchestration layer
+|-- app/
+|   `-- Brownfield application operated on by the SDLC workflow
+|
+|-- sdlc/
+|   `-- Reusable Agentic SDLC orchestration layer
+|
 |-- tests/
 |   |-- unit/
 |   `-- integration/
+|
+|-- docs/
 |-- main.py
 |-- pyproject.toml
 |-- README.md
 `-- workflow.mmd
 ```
 
-The `app/` directory is the engineering workspace. The `sdlc/` directory contains the reusable orchestration system. This separation allows the workflow to operate on other repositories without embedding URL-shortener-specific behavior in the graph.
+The `app/` directory represents the engineering workspace. The `sdlc/` directory contains the reusable LangGraph-based orchestration system.
+
+This separation is intentional: the SDLC framework should be able to operate on another repository without embedding URL-shortener-specific logic into the graph.
+
+---
 
 ## Agentic SDLC Workflow
+
+The core workflow is implemented as a stateful LangGraph.
 
 ```text
 START
@@ -58,76 +82,88 @@ Requirements Analysis
 Repository Analysis
   |
   v
-Architecture <-------------+
-  |                         |
-  +-- unresolved issues --> Clarification (human)
-  |
+Architecture <-------- Clarification
+  |                          ^
+  | unresolved questions ---|
   v
 Planning
   |
   v
-Governance
-  |
-  +-- approval required --> Human Approval -- reject --> BLOCKED
-  |                              |
-  |                           approve
-  |                              |
-  +------------------------------+
+Governance ---- approval required ----> Human Approval
+  |                                         |       |
+  | no approval                             |       `--> BLOCKED
+  |                                         | approved
+  `-----------------------------------------'
   |
   v
-Implementation -- write failure ----------------------+
-  |                                                    |
-  v                                                    v
-Testing -- pass --> Validation --> COMPLETED        Rollback
+Implementation -- failure ----------------> Rollback
   |
-  +-- fail --> Failure Analysis
-                  |
-                  +-- safe repair and retries remain --> Repair --+
-                  |                                               |
-                  +-- unsafe or retry limit reached --> Rollback  |
-                                                                  |
-                  +---------------------- back to Testing <-------+
+  v
+Testing -- pass --> Validation -----------> COMPLETED
+  |
+  | fail
+  v
+Failure Analysis -- unsafe/no scope ------> Rollback
+  |
+  v
+Repair -- retry allowed ------------------> Testing
+  |
+  `-- retry limit reached ----------------> Rollback
 ```
 
-The workflow is intentionally nonlinear. It contains conditional routing, retry loops, human interrupts, resumability, safe terminal states, recovery paths, and transactional rollback.
+The workflow is intentionally nonlinear. It contains conditional routing, retry loops, human interrupts, safe terminal states, recovery paths, and transactional rollback.
+
+---
 
 ## Core Principle: Controlled Autonomy
 
-The LLM does not directly control the development environment without restrictions. Responsibilities are divided between semantic reasoning and deterministic enforcement.
+The system does not allow an LLM to directly control the development environment without restrictions. Responsibilities are divided between semantic reasoning and deterministic enforcement.
 
 ### LLM responsibilities
 
-- Understand and normalize requirements
-- Identify ambiguities and assumptions
-- Analyze repository structure
-- Design architecture changes
-- Create engineering tasks
-- Propose implementation changes
-- Generate requirement-specific tests
-- Analyze failures and propose repairs
+Agents are used for:
+
+- Understanding requirements
+- Identifying ambiguities
+- Analyzing repository structure
+- Designing architecture changes
+- Creating engineering tasks
+- Generating implementation changes
+- Generating requirement-specific tests
+- Analyzing failures
+- Proposing repairs
 
 ### Deterministic Python responsibilities
 
-- Enforce workspace and filesystem boundaries
-- Validate allowed target files and protected paths
-- Execute tests and determine pass/fail results
-- Apply governance rules and human approval decisions
-- Enforce retry limits and repair scope
-- Create snapshots and perform rollback
-- Produce audit events, metrics, and engineering summaries
+Python code controls:
 
-The governing principle is:
+- Filesystem boundaries
+- Allowed target files
+- File operation validation
+- Protected paths
+- Test execution
+- Pass/fail decisions
+- Retry limits
+- Governance rules
+- Human approval enforcement
+- Repair scope
+- Rollback
+- Workflow metrics
+- Audit logging
+- Final engineering summaries
+
+This division prevents the model from expanding its own privileges.
 
 ```text
 LLM proposes.
 Deterministic policy decides.
 ```
 
+---
+
 ## State Management
 
-The workflow uses a typed `SDLCState` to preserve context across nodes, retries, human interrupts, and recovery paths.
-
-Important fields include:
+The workflow uses a typed `SDLCState`. Important state fields include:
 
 ```python
 run_id
@@ -160,6 +196,7 @@ risks
 
 repair_snapshot
 repair_history
+
 implementation_snapshot
 implementation_created_files
 rollback_history
@@ -167,32 +204,44 @@ rollback_history
 audit_log
 metrics
 engineering_summary
+
+force_test_failure
 status
 ```
 
-## Agent Responsibilities
+LangGraph uses this state to preserve workflow context across agents, retries, human interrupts, and recovery paths.
+
+---
+
+## Agents and Workflow Stages
 
 ### Requirements Agent
 
-Converts the raw request into a normalized representation containing functional requirements, non-functional requirements, ambiguities, assumptions, risk, and clarification needs. The workflow does not silently invent missing decisions; it can pause for human clarification.
+The Requirements Agent converts the raw engineering request into a normalized representation. It identifies functional and non-functional requirements, ambiguities, assumptions, risk level, and whether clarification is required.
+
+The workflow does not silently invent decisions when information is missing. It can request human clarification instead.
 
 ### Repository Analyzer
 
-Inspects the existing application and identifies its architecture, relevant files, existing capabilities, affected components, constraints, flows, and risks. Architecture and planning therefore use the real brownfield repository rather than only the prompt.
+The Repository Analyzer inspects the existing application before changes are planned. It identifies architecture, relevant files, existing capabilities, affected components, existing flows, constraints, and repository risks.
+
+This allows later agents to reason from the real brownfield repository rather than only from the user requirement.
 
 ### Architecture Agent
 
-Combines requirements, repository context, and clarification history to determine implementation gaps, affected and new components, data and API changes, risks, tradeoffs, and unresolved questions. Unresolved questions route the graph to clarification and then back to architecture reevaluation.
+The Architecture Agent combines normalized requirements, repository analysis, and clarification history. It determines implementation gaps, affected and new components, data and API changes, risks, tradeoffs, and unresolved questions.
+
+If unresolved questions remain, the graph routes to clarification. After the human response, architecture is evaluated again.
 
 ### Planning Agent
 
-Converts architecture gaps into dependency-aware engineering tasks. A task includes an ID, title, description, dependencies, risk, target files, and status. These target files establish the maximum downstream write scope.
+The Planner converts architecture gaps into executable engineering tasks.
 
 ```python
 {
     "id": "task-1",
-    "title": "Add the internal note field",
-    "description": "Add nullable internal-note support without changing existing API behavior.",
+    "title": "...",
+    "description": "...",
     "dependencies": [],
     "risk": "medium",
     "target_files": ["models/url.py"],
@@ -200,56 +249,46 @@ Converts architecture gaps into dependency-aware engineering tasks. A task inclu
 }
 ```
 
-### Implementation Agent
+The Planner also establishes the maximum filesystem scope for implementation. Downstream implementation and repair agents cannot arbitrarily expand that scope.
 
-Receives the workspace, task, architecture, and repository context and returns structured file changes. The changes are validated before they are applied:
-
-```text
-Implementation Agent
-        |
-        v
-validate_task_changes()
-        |
-        v
-apply_changes()
-```
-
-### Testing Agent
-
-Runs the existing regression suite and generates a requirement-specific test under:
-
-```text
-tests/integration/.sdlc_generated/<run_id>/
-```
-
-Python executes pytest and determines success or failure. The LLM never declares that tests passed.
-
-### Failure Analysis and Repair Agents
-
-Failure analysis uses the requirement, architecture, plan, and test output to identify root causes and affected files. Proposed files are filtered against the Planner-authorized scope. Repair is permitted only when it is safe, authorized, and within the retry budget.
+---
 
 ## Governance and Human-in-the-Loop
 
-Deterministic policies evaluate every planned task. Approval may be required for high-risk work, database models, migrations, authentication or security areas, and sensitive configuration.
+Engineering tasks are evaluated by deterministic governance policies. Examples of governed changes include high-risk tasks, database models, migrations, authentication and security areas, and sensitive database configuration.
 
-Two human-in-the-loop paths are supported:
+Even if the Planner classifies a task as medium risk, the deterministic governance engine can still require approval because a target path is sensitive.
 
-1. **Clarification:** architecture pauses, asks questions, records the response, and reevaluates the design.
-2. **Approval:** governed tasks pause before implementation. Approval continues the workflow; rejection ends safely as `blocked` before any files change.
+The workflow uses LangGraph interrupts for two human decisions:
 
-Human approval does not bypass technical safeguards. Governance answers, “Is human authorization required?” Write policy independently answers, “Is this modification technically allowed?” Both must succeed.
+1. **Clarification:** unresolved architecture questions are presented to a human, and the response is routed back into architecture evaluation.
+2. **Approval:** governed tasks require an explicit decision before implementation. Rejection causes a safe stop before any code is changed.
+
+Human approval and technical write authorization are separate controls. Approval does not override filesystem safety.
+
+---
 
 ## Write Policy
 
-The write policy validates:
+Governance answers:
+
+> Is human authorization required?
+
+Write policy answers:
+
+> Is this modification technically allowed?
+
+Both must succeed.
+
+The deterministic write policy validates:
 
 - Repository-relative paths
 - Workspace containment
 - Planner-authorized files
 - Concrete file targets
 - Create/update semantics
+- Prohibited secrets and environment files
 - Protected directories
-- Secret and environment files
 
 Examples of prohibited targets include:
 
@@ -264,23 +303,130 @@ secrets/
 *.key
 ```
 
-Neither implementation nor repair can expand its own permissions.
+Implementation cannot modify files outside the Planner-authorized scope.
 
-## Transactional Snapshots and Rollback
+### Negative write-policy guardrail test
 
-Before implementation begins, the system snapshots every existing file that may be modified and records every new file created during the transaction.
+The repository includes an explicit negative unit test in:
 
-If implementation fails, repair becomes unsafe, or retries are exhausted, rollback:
+```text
+tests/unit/test_file_operations.py
+```
 
-- Restores modified files from `implementation_snapshot`
-- Deletes files listed in `implementation_created_files`
-- Records restored and deleted files, retry count, and reason
+The scenario is intentionally adversarial. The Planner authorizes only:
 
-A workflow may finish with `status = failed` while leaving the repository itself healthy.
+```text
+services/url_service.py
+```
 
-## Bounded Self-Repair
+but the implementation output attempts to modify:
 
-Repair is intentionally limited:
+```text
+api/v1/urls.py
+```
+
+The test verifies that `validate_task_changes()` rejects the out-of-scope change with `ValueError` before any write is applied.
+
+```text
+Planner scope
+     |
+     v
+services/url_service.py
+
+Implementation proposes
+     |
+     v
+api/v1/urls.py
+
+Deterministic write policy
+     |
+     v
+BLOCKED (ValueError)
+```
+
+This provides automated evidence for a central project invariant:
+
+> The implementation agent cannot expand the Planner-authorized filesystem scope.
+
+---
+
+## Implementation and Transactional Safety
+
+The Implementation Agent receives the workspace, task, architecture, and repository context. It returns structured file changes.
+
+Before applying a change:
+
+```text
+Implementation Agent
+        |
+        v
+validate_task_changes()
+        |
+        v
+apply_changes()
+```
+
+Before implementation begins, the system creates a snapshot of files that may be modified. Existing files are recorded in `implementation_snapshot`; newly created paths are tracked in `implementation_created_files`.
+
+This allows the entire implementation transaction to be reverted if the workflow ultimately fails.
+
+---
+
+## Automated Testing
+
+Testing includes two categories:
+
+### Existing regression tests
+
+The existing project test suite is always executed.
+
+### Requirement-specific generated test
+
+The Testing Agent creates a test specifically for the engineering requirement. Generated tests are stored under:
+
+```text
+tests/integration/.sdlc_generated/<run_id>/
+```
+
+The LLM generates the requirement-specific test, but deterministic Python executes `pytest` and decides whether testing passed or failed. The LLM never determines its own test success.
+
+### Current test baseline
+
+Run the complete suite with:
+
+```powershell
+uv run python -m pytest tests -q
+```
+
+Expected result:
+
+```text
+.......... [100%]
+10 passed
+```
+
+Run the write-policy guardrail test independently with:
+
+```powershell
+uv run python -m pytest tests/unit/test_file_operations.py -q
+```
+
+Expected result:
+
+```text
+. [100%]
+1 passed
+```
+
+---
+
+## Failure Analysis and Bounded Self-Repair
+
+When tests fail, the Failure Analysis Agent receives the requirement, architecture, task plan, and test output. It identifies likely root causes, affected files, recommended actions, and whether repair is appropriate.
+
+Affected files are filtered against Planner-authorized files before repair is allowed.
+
+Repair is intentionally bounded:
 
 ```python
 MAX_TEST_RETRIES = 2
@@ -295,24 +441,50 @@ Failure Analysis
     v
 Repair
     |
-    +--------> Testing
+    `------> Testing
 ```
 
-After the retry limit, the graph rolls back instead of entering an unlimited autonomous modification loop. If the diagnosed file is outside the plan, the system also prefers rollback over unauthorized repair.
+After the retry limit is reached, the workflow rolls back. This prevents unlimited autonomous modification loops.
 
-## Validation
+The repair agent cannot expand its own permissions. If failure analysis correctly identifies a root cause in a file the Planner did not authorize, the system prefers rollback over unauthorized repair.
 
-Validation succeeds only after testing succeeds:
+---
+
+## Rollback and Validation
+
+Rollback restores the repository to its pre-implementation state. Existing modified files are restored from `implementation_snapshot`, and files created during implementation are deleted.
+
+Rollback history records:
+
+- Restored files
+- Deleted files
+- Retry count
+- Rollback reason
+
+A workflow may finish with `status = failed` while leaving the repository itself healthy.
+
+Validation only succeeds after testing succeeds:
 
 ```text
-Implementation -> Testing -> Validation -> COMPLETED
+Implementation
+    |
+    v
+Testing
+    |
+    v
+Validation
+    |
+    v
+COMPLETED
 ```
 
-If tests never succeed, validation is never marked successful.
+If tests never succeed, validation is not marked successful.
+
+---
 
 ## Observability
 
-The workflow maintains a structured audit trail. Representative events include:
+The workflow maintains a structured audit trail. Example events include:
 
 ```text
 workflow_started
@@ -326,12 +498,19 @@ plan_created
 governance_evaluated
 human_approval_requested
 human_approval_decision
+implementation_started
 implementation_snapshot_created
 implementation_task_started
 implementation_task_completed
+implementation_finished
+testing_started
+requirement_test_generated
 tests_executed
+failure_analysis_started
 failure_analysis_completed
+repair_started
 repair_completed
+rollback_started
 rollback_completed
 validation_completed
 workflow_completed
@@ -339,9 +518,21 @@ workflow_blocked
 workflow_failed
 ```
 
-Each event contains an event name, timestamp, and structured details. Terminal workflows also expose deterministic metrics and an engineering summary derived from actual state rather than an LLM-written narrative.
+Every event contains:
 
-Example metrics:
+```python
+{
+    "event": "...",
+    "timestamp": "...",
+    "details": {...},
+}
+```
+
+This provides traceability for engineering and governance decisions.
+
+### Workflow metrics
+
+Terminal workflows expose deterministic metrics such as:
 
 ```python
 {
@@ -358,201 +549,141 @@ Example metrics:
 }
 ```
 
+Every terminal workflow also produces an engineering summary derived from actual workflow state rather than an LLM-generated narrative.
+
+---
+
 ## Demonstrated Scenarios
 
-### Scenario 1 — Clarification, Approval, Self-Repair, and Completion
+### Scenario 1: Successful governed change
+
+An engineering requirement is analyzed, planned, approved when required, implemented within the authorized scope, tested, validated, and completed.
 
 ```text
-requirement
--> repository analysis
--> architecture
--> clarification
--> architecture reevaluation
--> planning
--> governance
--> human approval
--> implementation
--> tests fail
--> failure analysis
--> repair
--> tests pass
--> validation
--> completed
+Requirement -> Analysis -> Architecture -> Plan -> Approval
+            -> Implementation -> Tests pass -> Validation -> COMPLETED
 ```
 
-This scenario demonstrates the complete success path, including an ambiguous brownfield requirement, two human decisions, and bounded recovery from an implementation defect.
+### Scenario 2: Human rejection
 
-Final state: `completed`.
-
-### Scenario 2 — Human Rejection and Safe Stop
-
-The requirement modifies a sensitive database model and includes a migration. Governance requests approval, the human selects `reject`, and the workflow terminates before implementation.
+A governed change reaches the approval interrupt and is rejected. The workflow ends safely before implementation.
 
 ```text
-Status: blocked
-files_changed_count: 0
-repairs: 0
-rollbacks: 0
+Governance -> Human rejection -> BLOCKED
 ```
 
-This demonstrates that a governance rejection is a valid, safe terminal outcome—not a workflow crash.
+### Scenario 3: Failed repair and rollback
 
-### Scenario 3 — Retries Exhausted and Repository Restored
+Testing fails, failure analysis identifies a root cause, and bounded repair is attempted only within the authorized scope. If the issue cannot be safely repaired before the retry limit, the repository is rolled back.
 
 ```text
-implementation
--> testing failed
--> failure analysis
--> repair #1
--> testing failed
--> failure analysis
--> repair #2
--> testing failed
--> rollback
--> failed
+Testing -> Failure Analysis -> Repair -> Testing
+                                  |
+                                  `-> retry limit -> Rollback -> FAILED
 ```
 
-The implementation produced an incompatible change outside the authorized repair scope. Testing detected the real regression, repair could not safely expand its permissions, retries were exhausted, and rollback restored all transaction files. The baseline suite passed again afterward.
+---
 
-Final state: `failed`, with `rollback.performed = True` and a healthy repository.
+## Running the Project
 
-## Prerequisites
+### Requirements
 
-- Python 3.11 or later
-- [uv](https://docs.astral.sh/uv/)
-- An OpenAI API key
+- Python 3.11+
+- `uv`
+- An OpenAI-compatible API configuration for LLM-backed workflow execution
 
-## Installation
-
-Clone the repository and enter the project directory, then install dependencies:
+### Install dependencies
 
 ```powershell
 uv sync
 ```
 
-Create a local `.env` file from the example and add your API key:
+### Configure the environment
 
-```powershell
-Copy-Item .env.example .env
-```
+Copy `.env.example` to `.env` and provide the required model configuration. Never commit `.env` or secrets.
 
-```dotenv
-OPENAI_API_KEY=your_api_key_here
-```
-
-Never commit `.env` or real credentials.
-
-## Run the Test Suite
+### Run the tests
 
 ```powershell
 uv run python -m pytest tests -q
 ```
 
-Expected baseline:
-
-```text
-......... [100%]
-```
-
-## Run the Workflow
-
-Basic example:
+### Run the application
 
 ```powershell
-uv run python -m sdlc.demo `
-  --workspace ./app `
-  --requirement "Add expiration support to shortened URLs."
+uv run uvicorn app.main:app --reload
 ```
 
-The same LangGraph thread ID is retained when clarification or approval interrupts are resumed.
-
-### Scenario 1
+### Run the SDLC demo
 
 ```powershell
-uv run python -m sdlc.demo `
-  --workspace ./app `
-  --requirement "Add an optional internal note field to shortened URLs without changing existing API behavior."
+uv run python -m sdlc.demo
 ```
 
-Respond to clarification with explicit storage, length, compatibility, and API-behavior constraints. Approve the governed model change when prompted.
+See `main.py`, `sdlc/demo.py`, and the files under `docs/` for available workflow examples and architecture details.
 
-### Scenario 2
-
-```powershell
-uv run python -m sdlc.demo `
-  --workspace ./app `
-  --requirement "Add an audit metadata field to the URLMapping database model while preserving all existing API contracts."
-```
-
-Select `reject` at the approval prompt and verify that the workflow ends as `blocked` with no implementation changes.
-
-### Scenario 3
-
-```powershell
-uv run python -m sdlc.demo `
-  --workspace ./app `
-  --requirement "Add an optional internal note field to shortened URLs without changing existing API behavior." `
-  --force-test-failure
-```
-
-Approve the governed change. The explicit flag belongs to the workflow state and is intended only to make the retry-and-rollback demonstration reproducible. Real pytest execution still occurs.
-
-Afterward, run the baseline suite again to prove that rollback restored the repository:
-
-```powershell
-uv run python -m pytest tests -q
-```
+---
 
 ## Design Decisions
 
 ### Why LangGraph?
 
-Software development workflows are not linear agent chains. They require persistent state, conditional routing, loops, retries, human interruptions, resumability, and multiple terminal states. LangGraph supplies these workflow primitives directly.
+An SDLC is not a simple linear chain. It requires conditional routing, retry loops, human interrupts, resumability, shared state, and terminal recovery paths. LangGraph makes those transitions explicit.
 
-### Why not let the LLM write freely?
+### Why deterministic policies around LLM output?
 
-Development agents operate on high-impact resources. Unrestricted writes could affect unplanned files, credentials, configuration, security logic, or infrastructure. Deterministic validation keeps model-generated proposals inside an authorized plan and workspace.
+Model output is useful for semantic reasoning but should not be trusted as the enforcement mechanism. Filesystem scope, governance, retries, test results, and rollback are therefore controlled by deterministic code.
 
-### Why snapshot before implementation?
+### Why bounded retries?
 
-Neither implementation nor repair can guarantee improvement. Snapshots give the workflow transaction-like behavior: keep successful changes or restore the last stable state.
+Unlimited repair loops increase cost, drift, and the probability of unrelated changes. A small retry budget demonstrates autonomous recovery while preserving a predictable safety boundary.
 
-### Why limit retries?
+### Why rollback instead of widening scope?
 
-Unlimited repair loops can consume resources, amplify defects, and drift from the original plan. A fixed retry budget makes autonomous behavior predictable and auditable.
+Allowing an implementation or repair agent to authorize additional files for itself would violate controlled autonomy. When the authorized scope is insufficient, stopping or rolling back is safer than silently expanding permissions.
 
-### Why deterministic summaries?
+---
 
-Metrics and final summaries must reflect what actually happened. Deriving them from typed state and audit events prevents narrative inconsistency and makes outcomes verifiable.
+## Current Scope and Production Extensions
 
-## Engineering Summary
+This repository is an interview prototype, not a production autonomous coding platform. Production hardening could include:
 
-This project demonstrates a production-oriented pattern for agentic software delivery:
+- Persistent LangGraph checkpoints and resume flows
+- Isolated containers or ephemeral worktrees
+- Stronger schema validation for model output
+- Policy-as-code integrations
+- Concurrency controls
+- Secret scanning and dependency scanning
+- Patch-based changes instead of whole-file writes
+- Broader negative policy tests
+- Rollback edge-case and crash-recovery tests
+- Malformed LLM-output tests
+- External audit sinks and dashboards
+- Cost, latency, and token metrics
+- Pull-request-based review and deployment workflows
 
-- LLMs perform semantic engineering reasoning.
-- LangGraph provides stateful orchestration and human interrupts.
-- Deterministic policies control permissions, execution, and outcomes.
-- The Planner defines the maximum write scope.
-- Human approval is required for governed changes.
-- Tests—not the model—determine correctness.
-- Repair is bounded and cannot escalate privileges.
-- Rollback restores the repository when safe completion is impossible.
-- Audit events, metrics, and summaries make every decision traceable.
+The prototype focuses on the key invariant that makes agentic development defensible:
 
-The important result is not that the agent always succeeds. It is that success, rejection, repair, and failure all follow explicit, controlled, and recoverable paths.
+```text
+Reasoning may be probabilistic.
+Execution boundaries must be deterministic.
+```
 
-## Final Verification Checklist
+---
 
-- [ ] `.env` and secrets are not committed
-- [ ] Generated test artifacts are cleaned or intentionally ignored
-- [ ] `workflow.mmd` matches the implemented graph
-- [ ] All three scenarios are reproducible
-- [ ] A rejected approval produces no writes
-- [ ] Repairs remain inside Planner-authorized scope
-- [ ] Exhausted retries trigger rollback
-- [ ] Baseline tests pass after rollback
-- [ ] The full test suite passes before delivery
+## Repository Documentation
 
-## License
+- `docs/architecture.md` contains additional architecture details.
+- `docs/decisions/ADR-001-separate-sdlc-and-application.md` records the decision to separate the reusable SDLC framework from the sample application.
+- `workflow.mmd` contains the Mermaid workflow definition.
 
-This repository is an interview and educational prototype. Add the appropriate license for the intended distribution before production use.
+---
+
+## Test Status
+
+```text
+.......... [100%]
+10 passed
+```
+
+The baseline includes the negative write-policy guardrail test proving that an implementation proposal targeting a file outside the Planner-authorized scope is blocked deterministically.
